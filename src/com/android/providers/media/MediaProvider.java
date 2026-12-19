@@ -1601,6 +1601,7 @@ public class MediaProvider extends ContentProvider {
         mExternalDbFacade = new ExternalDbFacade(getContext(), mExternalDatabase, mVolumeCache);
 
         mMediaGrants = new MediaGrants(mExternalDatabase);
+        mStorageGrants = new StorageGrants(context, mExternalDatabase, sUserId);
         mFilesOwnershipUtils = new FilesOwnershipUtils(mExternalDatabase);
 
         PickerSyncLockManager pickerSyncLockManager = new PickerSyncLockManager();
@@ -2456,6 +2457,9 @@ public class MediaProvider extends ContentProvider {
         // is removed.
         mMediaGrants.removeAllMediaGrantsForPackages(
                 packages, /* reason */ "Package orphaned", userId);
+        if (mStorageGrants != null) {
+            mStorageGrants.removeAllGrantsForPackages(packages, userId);
+        }
     }
 
     private void deleteAndroidMediaEntriesAndInvalidateDentryCache(SQLiteDatabase db,
@@ -3339,6 +3343,14 @@ public class MediaProvider extends ContentProvider {
                     queryArgs, null)) {
                 while(cursor.moveToNext()) {
                     fileNamesList.add(extractDisplayName(cursor.getString(0)));
+                }
+            }
+            if (mStorageGrants != null) {
+                for (String childName : mStorageGrants.getChildNamesForParentDir(
+                        mCallingIdentity.get().packageName, path)) {
+                    if (!fileNamesList.contains(childName)) {
+                        fileNamesList.add(childName);
+                    }
                 }
             }
             return fileNamesList.toArray(new String[fileNamesList.size()]);
@@ -7082,6 +7094,14 @@ public class MediaProvider extends ContentProvider {
                     includedDefaultDirectoriesOptional));
         }
 
+        if (!MediaStore.VOLUME_INTERNAL.equals(volumeName) && mStorageGrants != null) {
+            final String storageGrantsWhere = mStorageGrants.buildSqlWhereClause(
+                    mCallingIdentity.get().packageName);
+            if (!TextUtils.isEmpty(storageGrantsWhere)) {
+                options.add(storageGrantsWhere);
+            }
+        }
+
         appendWhereStandalone(qb, TextUtils.join(" OR ", options));
     }
 
@@ -7516,6 +7536,9 @@ public class MediaProvider extends ContentProvider {
     }
 
     private Bundle callInternal(String method, String arg, Bundle extras) {
+        if (mStorageGrants != null && mStorageGrants.isSupportedCall(method)) {
+            return mStorageGrants.handleCall(method, extras);
+        }
         switch (method) {
             case MediaStore.RESOLVE_PLAYLIST_MEMBERS_CALL: {
                 return getResultForResolvePlaylistMembers(extras);
@@ -11150,42 +11173,6 @@ public class MediaProvider extends ContentProvider {
                         mUserCache, mediaCapabilitiesUid, null, null);
                 if (identity.hasPermission(PERMISSION_IS_REDACTION_NEEDED)) {
                     return true;
-                }
-            }
-        }
-
-        final boolean callerIsOwner = Objects.equals(getCallingPackageOrSelf(), ownerPackageName);
-        if (callerIsOwner) {
-            return false;
-        }
-
-        // To be consistent with FUSE redaction checks we allow similar access for File Manager
-        // and System Gallery apps.
-        if (isCallingPackageManager() || canSystemGalleryAccessTheFile(file.getPath())) {
-            return false;
-        }
-
-        return isRedactionNeeded();
-    }
-
-    private void deleteAndInvalidate(@NonNull Path path) {
-        if (path == null) {
-            return;
-        }
-
-        String fileName = path.getFileName().toString();
-        // Delete and invalidate all files except .nomedia and .database_uuid
-        if (!fileName.equalsIgnoreCase(MEDIA_IGNORE_FILENAME)
-                && !fileName.equalsIgnoreCase(FILE_DATABASE_UUID)) {
-            deleteAndInvalidate(path.toFile());
-        }
-    }
-
-    private void deleteAndInvalidate(@NonNull File file) {
-        file.delete();
-        invalidateFuseDentry(file);
-    }
-
     private void deleteIfAllowed(Uri uri, Bundle extras, String path) {
         try {
             final File file = new File(path).getCanonicalFile();
@@ -11324,6 +11311,13 @@ public class MediaProvider extends ContentProvider {
             }
 
             return true;
+        }
+
+        if (mStorageGrants != null && !isDataOrObbPath(filePath)) {
+            final String callingPkg = mCallingIdentity.get().packageName;
+            if (mStorageGrants.isPathGranted(callingPkg, filePath)) {
+                return true;
+            }
         }
 
         // Apps with write access to images and/or videos can bypass our restrictions if all of the
@@ -11973,7 +11967,10 @@ public class MediaProvider extends ContentProvider {
 
             final String mimeType = MimeUtils.resolveMimeType(new File(path));
 
-            if (shouldBypassFuseRestrictions(/* forWrite */ true, path)) {
+            if (shouldBypassFuseRestrictions(/* forWrite */ true, path)
+                    || (mStorageGrants != null && !isDataOrObbPath(path) && !fileExists(path)
+                            && mStorageGrants.hasRelaxedWriteAccess(
+                                    mCallingIdentity.get().packageName))) {
                 final boolean callerRequestingLegacy = isCallingPackageRequestingLegacy();
                 if (!fileExists(path)) {
                     // If app has already inserted the db row, inserting the row again might set
@@ -12213,10 +12210,14 @@ public class MediaProvider extends ContentProvider {
                     }
 
                     // We allow creating or writing to default top-level folders, but we don't
-                    // allow creation or writing to non-default top-level folders.
+                    // allow creation or writing to non-default top-level folders unless the app
+                    // has relaxed write access under Limited Storage Access.
                     if ((accessType == DIRECTORY_ACCESS_FOR_CREATE
                             || accessType == DIRECTORY_ACCESS_FOR_WRITE)
-                            && FileUtils.isDefaultDirectoryName(extractDisplayName(path))) {
+                            && (FileUtils.isDefaultDirectoryName(extractDisplayName(path))
+                                    || (mStorageGrants != null
+                                            && mStorageGrants.hasRelaxedWriteAccess(
+                                                    mCallingIdentity.get().packageName)))) {
                         return 0;
                     }
 
@@ -12958,6 +12959,7 @@ public class MediaProvider extends ContentProvider {
     private TranscodeHelper mTranscodeHelper;
     private PhotoPickerTranscodeHelper mPhotoPickerTranscodeHelper;
     private MediaGrants mMediaGrants;
+    private StorageGrants mStorageGrants;
     private FilesOwnershipUtils mFilesOwnershipUtils;
     private DatabaseBackupAndRecovery mDatabaseBackupAndRecovery;
 
