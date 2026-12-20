@@ -3347,7 +3347,7 @@ public class MediaProvider extends ContentProvider {
             }
             if (mStorageGrants != null) {
                 for (String childName : mStorageGrants.getChildNamesForParentDir(
-                        mCallingIdentity.get().packageName, path)) {
+                        mCallingIdentity.get().getPackageName(), path)) {
                     if (!fileNamesList.contains(childName)) {
                         fileNamesList.add(childName);
                     }
@@ -7096,7 +7096,7 @@ public class MediaProvider extends ContentProvider {
 
         if (!MediaStore.VOLUME_INTERNAL.equals(volumeName) && mStorageGrants != null) {
             final String storageGrantsWhere = mStorageGrants.buildSqlWhereClause(
-                    mCallingIdentity.get().packageName);
+                    mCallingIdentity.get().getPackageName());
             if (!TextUtils.isEmpty(storageGrantsWhere)) {
                 options.add(storageGrantsWhere);
             }
@@ -11173,6 +11173,42 @@ public class MediaProvider extends ContentProvider {
                         mUserCache, mediaCapabilitiesUid, null, null);
                 if (identity.hasPermission(PERMISSION_IS_REDACTION_NEEDED)) {
                     return true;
+                }
+            }
+        }
+
+        final boolean callerIsOwner = Objects.equals(getCallingPackageOrSelf(), ownerPackageName);
+        if (callerIsOwner) {
+            return false;
+        }
+
+        // To be consistent with FUSE redaction checks we allow similar access for File Manager
+        // and System Gallery apps.
+        if (isCallingPackageManager() || canSystemGalleryAccessTheFile(file.getPath())) {
+            return false;
+        }
+
+        return isRedactionNeeded();
+    }
+
+    private void deleteAndInvalidate(@NonNull Path path) {
+        if (path == null) {
+            return;
+        }
+
+        String fileName = path.getFileName().toString();
+        // Delete and invalidate all files except .nomedia and .database_uuid
+        if (!fileName.equalsIgnoreCase(MEDIA_IGNORE_FILENAME)
+                && !fileName.equalsIgnoreCase(FILE_DATABASE_UUID)) {
+            deleteAndInvalidate(path.toFile());
+        }
+    }
+
+    private void deleteAndInvalidate(@NonNull File file) {
+        file.delete();
+        invalidateFuseDentry(file);
+    }
+
     private void deleteIfAllowed(Uri uri, Bundle extras, String path) {
         try {
             final File file = new File(path).getCanonicalFile();
@@ -11314,7 +11350,7 @@ public class MediaProvider extends ContentProvider {
         }
 
         if (mStorageGrants != null && !isDataOrObbPath(filePath)) {
-            final String callingPkg = mCallingIdentity.get().packageName;
+            final String callingPkg = mCallingIdentity.get().getPackageName();
             if (mStorageGrants.isPathGranted(callingPkg, filePath)) {
                 return true;
             }
@@ -11970,7 +12006,7 @@ public class MediaProvider extends ContentProvider {
             if (shouldBypassFuseRestrictions(/* forWrite */ true, path)
                     || (mStorageGrants != null && !isDataOrObbPath(path) && !fileExists(path)
                             && mStorageGrants.hasRelaxedWriteAccess(
-                                    mCallingIdentity.get().packageName))) {
+                                    mCallingIdentity.get().getPackageName()))) {
                 final boolean callerRequestingLegacy = isCallingPackageRequestingLegacy();
                 if (!fileExists(path)) {
                     // If app has already inserted the db row, inserting the row again might set
@@ -12217,7 +12253,7 @@ public class MediaProvider extends ContentProvider {
                             && (FileUtils.isDefaultDirectoryName(extractDisplayName(path))
                                     || (mStorageGrants != null
                                             && mStorageGrants.hasRelaxedWriteAccess(
-                                                    mCallingIdentity.get().packageName)))) {
+                                                    mCallingIdentity.get().getPackageName())))) {
                         return 0;
                     }
 
