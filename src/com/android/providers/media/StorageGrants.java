@@ -528,6 +528,34 @@ public final class StorageGrants {
         }
         if (MediaStore.AUTHORITY.equals(authority)
                 || "com.android.providers.media.documents".equals(authority)) {
+            final String uriPath = uri.getPath();
+            if (MediaStore.AUTHORITY.equals(authority)
+                    && uriPath != null
+                    && (uriPath.contains("/picker/") || uriPath.contains("/picker_get_content/"))) {
+                final String lastSegment = uri.getLastPathSegment();
+                if (!TextUtils.isEmpty(lastSegment)) {
+                    try {
+                        final long mediaId = Long.parseLong(lastSegment);
+                        final String realPath = mExternalDatabase.runWithoutTransaction((db) -> {
+                            try (Cursor c = db.query(
+                                    "files",
+                                    new String[] { MediaColumns.DATA },
+                                    MediaColumns._ID + " = ?",
+                                    new String[] { String.valueOf(mediaId) },
+                                    null, null, null)) {
+                                if (c.moveToFirst()) {
+                                    return c.getString(0);
+                                }
+                            }
+                            return null;
+                        });
+                        if (!TextUtils.isEmpty(realPath)) {
+                            return realPath;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
             final long token = Binder.clearCallingIdentity();
             try (Cursor c = mContext.getContentResolver().query(
                     uri, new String[] { MediaColumns.DATA }, null, null, null)) {
