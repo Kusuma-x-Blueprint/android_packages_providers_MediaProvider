@@ -111,6 +111,7 @@ public final class StorageGrants {
     private final Object mLock = new Object();
     private volatile boolean mTableEnsured = false;
     private ArraySet<String> mEnabledPackages = null;
+    private ArraySet<String> mRelaxedGroupPackages = null;
     private final ArrayMap<String, List<GrantEntry>> mGrantsCache = new ArrayMap<>();
     private final ArrayMap<String, Boolean> mRelaxedWriteCache = new ArrayMap<>();
 
@@ -134,6 +135,7 @@ public final class StorageGrants {
     public void invalidateEnabledCache() {
         synchronized (mLock) {
             mEnabledPackages = null;
+            mRelaxedGroupPackages = null;
             mRelaxedWriteCache.clear();
         }
     }
@@ -163,20 +165,40 @@ public final class StorageGrants {
         if (TextUtils.isEmpty(packageName)) {
             return false;
         }
+        ensureEnabledCacheLoaded();
+        synchronized (mLock) {
+            return mEnabledPackages != null && mEnabledPackages.contains(packageName);
+        }
+    }
+
+    private void ensureEnabledCacheLoaded() {
         synchronized (mLock) {
             if (mEnabledPackages != null) {
-                return mEnabledPackages.contains(packageName);
+                return;
             }
         }
         final ArraySet<String> loaded = new ArraySet<>();
+        final ArraySet<String> relaxedGroups = new ArraySet<>();
         final long token = Binder.clearCallingIdentity();
         try {
             final String raw = Settings.Secure.getString(
                     mContext.getContentResolver(), SETTING_LIMITED_STORAGE_PACKAGES);
             if (!TextUtils.isEmpty(raw)) {
-                for (String pkg : raw.split(":")) {
-                    if (!TextUtils.isEmpty(pkg)) {
-                        loaded.add(pkg);
+                for (String entry : raw.split(":")) {
+                    if (TextUtils.isEmpty(entry)) continue;
+                    final int pipe = entry.indexOf('|');
+                    if (pipe < 0) {
+                        loaded.add(entry);
+                        relaxedGroups.add(entry);
+                    } else {
+                        final String pkg = entry.substring(0, pipe);
+                        final String group = entry.substring(pipe + 1);
+                        if (!TextUtils.isEmpty(pkg)) {
+                            loaded.add(pkg);
+                            if ("all_files".equals(group) || "storage".equals(group)) {
+                                relaxedGroups.add(pkg);
+                            }
+                        }
                     }
                 }
             }
@@ -187,7 +209,7 @@ public final class StorageGrants {
         }
         synchronized (mLock) {
             mEnabledPackages = loaded;
-            return loaded.contains(packageName);
+            mRelaxedGroupPackages = relaxedGroups;
         }
     }
 
@@ -196,6 +218,9 @@ public final class StorageGrants {
             return false;
         }
         synchronized (mLock) {
+            if (mRelaxedGroupPackages == null || !mRelaxedGroupPackages.contains(packageName)) {
+                return false;
+            }
             final Boolean cached = mRelaxedWriteCache.get(packageName);
             if (cached != null) {
                 return cached;
